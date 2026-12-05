@@ -61,7 +61,7 @@ func TestReportRunsCategoriesConcurrently(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		report, err := New(nil, repo, nil, nil).GetReportSummary(ctx, from, to)
+		report, err := New(&budgetRepository{}, repo, nil, nil).GetReportSummary(ctx, from, to)
 		done <- result{report: report, err: err}
 	}()
 	// Ни один расчёт не может закончиться, пока не запущены обе категории.
@@ -99,7 +99,7 @@ func TestReportCancellationStopsWorkersAndHeartbeat(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*heartbeatPeriod)
 	defer cancel()
-	report, err := New(nil, repo, nil, nil).GetReportSummary(ctx, time.Now(), time.Now())
+	report, err := New(&budgetRepository{}, repo, nil, nil).GetReportSummary(ctx, time.Now(), time.Now())
 	if !errors.Is(err, context.DeadlineExceeded) || report.Categories != nil {
 		t.Fatalf("GetReportSummary() = %+v, %v; want no partial report, DeadlineExceeded", report, err)
 	}
@@ -139,7 +139,7 @@ func TestReportWorkerErrorCancelsOtherWorkers(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	_, err := New(nil, repo, nil, nil).GetReportSummary(ctx, time.Now(), time.Now())
+	_, err := New(&budgetRepository{}, repo, nil, nil).GetReportSummary(ctx, time.Now(), time.Now())
 	if !errors.Is(err, wantErr) || !finished.Load() {
 		t.Fatalf("error = %v, sibling finished = %v", err, finished.Load())
 	}
@@ -168,7 +168,7 @@ func TestReportEmptyAndCanceled(t *testing.T) {
 			cancel()
 			return nil, errors.New("SQL query canceled")
 		}}
-		_, err := New(nil, repo, nil, nil).GetReportSummary(ctx, time.Now(), time.Now())
+		_, err := New(&budgetRepository{}, repo, nil, nil).GetReportSummary(ctx, time.Now(), time.Now())
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("error = %v, want Canceled", err)
 		}

@@ -2,6 +2,81 @@
 
 Требуется Go 1.26+.
 
+## Итоговый проект — система аналитики личных трат
+
+Google Таблицы вызывают HTTP API Gateway. Gateway проверяет JWT и обращается к Ledger и Auth по gRPC. Auth регистрирует пользователей, хранит bcrypt-хеши паролей в PostgreSQL и выдаёт токены на час. Ledger повторно проверяет токен и использует идентификатор владельца при чтении, записи и кешировании.
+
+### Запуск
+
+Из корня репозитория при первом запуске подготовьте `.env`. Для уже настроенного окружения добавьте только недостающий секрет. Команда генерирует случайный ключ локально.
+
+```bash
+cp .env.example .env
+printf '\nJWT_SECRET=%s\n' "$(openssl rand -hex 32)" >> .env
+docker compose up -d --wait db
+make migrate-up
+make compose-up
+curl http://localhost:8080/ping
+```
+
+Для запуска с Redis задайте `REDIS_ADDR=redis:6379` в `.env` и перед `make compose-up` выполните `docker compose --profile cache up -d --wait redis`. Сводки кешируются по пользователю и периоду на 30 секунд. Повторите один запрос отчёта дважды и посмотрите `docker compose logs ledger`. В течение TTL сводка может отражать предыдущие расходы.
+
+`DATABASE_URL` указывает на БД для локальных миграций, `COMPOSE_DATABASE_URL` — на эту же БД из контейнеров. Порты по умолчанию: HTTP Gateway — 8080, gRPC Ledger — 50051, gRPC Auth — 50052, PostgreSQL на хосте — 5432. Их меняют `GATEWAY_PORT`, `LEDGER_PORT`, `AUTH_PORT`, `POSTGRES_PORT`. Внутри Compose адреса заданы через `LEDGER_ADDR` и `AUTH_ADDR`. `REQUEST_TIMEOUT` по умолчанию равен `2s`. Один и тот же `JWT_SECRET` длиной от 32 байт нужен всем трём процессам. При обновлении существующей БД старые бюджеты и расходы сохраняются с пустым владельцем и недоступны новым аккаунтам.
+
+### Регистрация и защищённое API
+
+Примеры рассчитаны на Bash, curl и jq. Регистрация и вход открыты, прикладные маршруты требуют `Authorization: Bearer`. Проверка состояния доступна через `GET /ping`.
+
+```bash
+API=http://localhost:8080
+read -r -p 'Логин: ' LOGIN
+read -r -s -p 'Пароль (8–72 байта): ' PASSWORD; echo
+credentials() { jq -n --arg login "$LOGIN" --arg password "$PASSWORD" '{login:$login,password:$password}'; }
+credentials | curl -fsS -H 'Content-Type: application/json' --data-binary @- "$API/api/auth/register" >/dev/null
+TOKEN=$(credentials | curl -fsS -H 'Content-Type: application/json' --data-binary @- "$API/api/auth/login" | jq -er .access_token)
+unset PASSWORD
+H="Authorization: Bearer $TOKEN"
+curl -fsS -H "$H" -H 'Content-Type: application/json' -d '{"category":"Еда","limit":1000}' "$API/api/budgets"
+curl -fsS -H "$H" -H 'Content-Type: application/json' -d '{"category":"Еда","amount":250,"description":"Обед","date":"2026-12-05"}' "$API/api/transactions"
+curl -fsS -H "$H" "$API/api/budgets"
+curl -fsS -H "$H" "$API/api/transactions"
+curl -fsS -H "$H" "$API/api/reports/summary?from=2026-12-01&to=2026-12-31"
+```
+
+В отчёте `budget_percent` — расходы категории за выбранный период, делённые на её текущий лимит и умноженные на 100. В примере получается 25%. Для категории без бюджета возвращается `null`. При записи прежнее правило проверяет расходы категории за всё время. Неверные данные дают 400, недействительный токен — 401, превышение бюджета или занятый логин — 409, истечение дедлайна — 504.
+
+### CSV и пакетный импорт
+
+CSV использует UTF-8, запятую, десятичную точку и заголовок `amount,category,description,date`. Дата имеет формат `YYYY-MM-DD`. Экспорт содержит транзакции текущего пользователя. При открытии финансовых CSV в табличном редакторе задавайте тип «Текст» для категории и описания.
+
+```bash
+printf 'amount,category,description,date\n45.50,Еда,Кофе,2026-12-05\n' |
+  curl -fsS -H "$H" -H 'Content-Type: text/csv' --data-binary @- "$API/api/transactions/import.csv?workers=2"
+curl -fsS -H "$H" "$API/api/transactions/export.csv" -o transactions.csv
+curl -fsS -H "$H" -H 'Content-Type: application/json' -d '[{"category":"Еда","amount":10,"date":"2026-12-05"}]' "$API/api/transactions/bulk"
+```
+
+Импорт CSV принимает до 8 МиБ за запрос. В сводке `accepted` и `rejected` содержат число принятых и отклонённых записей, `errors[].index` — индекс записи с нуля без заголовка. При синтаксической ошибке кавычек файл отклоняется целиком до записи данных.
+
+### Подключение Google Таблиц
+
+1. Разверните Compose на сервере и настройте публичный HTTPS-адрес, ведущий к HTTP-порту Gateway. Проверьте с другой машины `curl https://ВАШ-ДОМЕН/ping`. Для Apps Script нужен доступный из интернета адрес.
+2. Создайте личную Google Таблицу. В разделе **Расширения → Apps Script** поместите содержимое [Code.gs](sheets/Code.gs) в файл скрипта. Добавьте HTML-файл с именем **Login** и содержимым [Login.html](sheets/Login.html). Сохраните проект и перезагрузите таблицу.
+3. Выберите **Личные финансы → Подготовить листы**. Затем выберите **Войти**, укажите адрес Gateway и данные зарегистрированной учётной записи. Разрешите скрипту обращаться к API и таблице. Токен хранится в свойствах текущего пользователя, пароль используется только при входе.
+4. На листе **Бюджеты** введите категорию и лимит, выберите строку и нажмите **Сохранить выбранный бюджет**. На листе **Транзакции** заполните сумму, категорию, описание и дату. Выберите строку и нажмите **Отправить выбранную транзакцию**. После записи скрипт заполнит столбец ID.
+5. На листе **Отчёт** введите начало и конец периода в **A2:B2**, затем выберите **Получить отчёт**. Сводка появится с четвёртой строки. Для завершения сеанса выберите **Выйти**. Данные в ячейках видны всем, кому вы предоставили доступ к самой таблице.
+
+### Проверка
+
+`make build` собирает Gateway, Auth и Ledger. `make test` запускает тесты обоих Go-модулей. Для полного прогона укажите `TEST_DATABASE_URL` отдельной базы, к которой применены все миграции: интеграционные тесты очищают её таблицы.
+
+```bash
+go test -C ledger -race -count=1 -coverprofile=cover.out ./...
+go test -C gateway -race -count=1 -coverprofile=cover.out ./...
+```
+
+Ниже приведена история предыдущих домашних заданий. Для текущей версии используйте инструкции итогового проекта выше.
+
 ## ДЗ 12 — локальный запуск
 
 Gateway принимает HTTP-запросы и передаёт их Ledger по gRPC. Ledger применяет правила бюджета, сохраняет данные в PostgreSQL, выполняет конкурентный расчёт отчёта и пакетный импорт.

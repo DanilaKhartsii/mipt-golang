@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="ru"><body>
+<form id="login">
+  <p><label>HTTPS-адрес Gateway <input name="endpoint" type="url" required></label></p>
+  <p><label>Логин <input name="username" autocomplete="username" required></label></p>
+  <p><label>Пароль <input name="secret" type="password" autocomplete="current-password" required></label></p>
+  <button>Войти</button>
+  <p id="error" role="alert"></p>
+</form>
+<script>
+document.querySelector('form').addEventListener('submit', event => {
+  event.preventDefault();
+  const form = event.target;
+  const button = form.querySelector('button');
+  button.disabled = true;
+  google.script.run.withSuccessHandler(() => google.script.host.close()).withFailureHandler(error => {
+    button.disabled = false;
+    document.getElementById('error').textContent = error.message;
+  }).login(form.endpoint.value, form.username.value, form.secret.value);
+});
+</script></body></html>

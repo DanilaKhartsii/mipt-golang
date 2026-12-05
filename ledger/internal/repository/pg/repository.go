@@ -27,9 +27,9 @@ var _ domain.ExpenseRepository = (*Expenses)(nil)
 
 func (r *Budgets) Upsert(ctx context.Context, b domain.Budget) error {
 	_, err := r.db.ExecContext(ctx,
-		`INSERT INTO budgets (category, limit_amount) VALUES ($1, $2)
-		 ON CONFLICT (category) DO UPDATE SET limit_amount = EXCLUDED.limit_amount`,
-		b.Category, b.Limit,
+		`INSERT INTO budgets (category, limit_amount, account_id) VALUES ($1, $2, $3)
+		 ON CONFLICT (account_id, category) DO UPDATE SET limit_amount = EXCLUDED.limit_amount`,
+		b.Category, b.Limit, domain.Account(ctx),
 	)
 	if err != nil {
 		return fmt.Errorf("не удалось сохранить бюджет «%s»: %w", b.Category, err)
@@ -39,7 +39,7 @@ func (r *Budgets) Upsert(ctx context.Context, b domain.Budget) error {
 
 func (r *Budgets) ByCategory(ctx context.Context, category string) (domain.Budget, bool, error) {
 	b := domain.Budget{Category: category}
-	err := r.db.QueryRowContext(ctx, `SELECT limit_amount FROM budgets WHERE category = $1`, category).Scan(&b.Limit)
+	err := r.db.QueryRowContext(ctx, `SELECT limit_amount FROM budgets WHERE category = $1 AND account_id IS NOT DISTINCT FROM $2`, category, domain.Account(ctx)).Scan(&b.Limit)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.Budget{}, false, nil
 	}
@@ -50,7 +50,7 @@ func (r *Budgets) ByCategory(ctx context.Context, category string) (domain.Budge
 }
 
 func (r *Budgets) List(ctx context.Context) ([]domain.Budget, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT category, limit_amount FROM budgets ORDER BY category`)
+	rows, err := r.db.QueryContext(ctx, `SELECT category, limit_amount FROM budgets WHERE account_id IS NOT DISTINCT FROM $1 ORDER BY category`, domain.Account(ctx))
 	if err != nil {
 		return nil, fmt.Errorf("не удалось получить бюджеты: %w", err)
 	}
@@ -72,8 +72,8 @@ func (r *Budgets) List(ctx context.Context) ([]domain.Budget, error) {
 
 func (r *Expenses) Insert(ctx context.Context, tx domain.Transaction) (domain.Transaction, error) {
 	err := r.db.QueryRowContext(ctx,
-		`INSERT INTO expenses (amount, category, description, date) VALUES ($1, $2, $3, $4) RETURNING id`,
-		tx.Amount, tx.Category, tx.Description, tx.Date,
+		`INSERT INTO expenses (amount, category, description, date,account_id) VALUES ($1, $2, $3, $4,$5) RETURNING id`,
+		tx.Amount, tx.Category, tx.Description, tx.Date, domain.Account(ctx),
 	).Scan(&tx.ID)
 	if err != nil {
 		return domain.Transaction{}, fmt.Errorf("не удалось сохранить транзакцию: %w", err)
@@ -83,7 +83,7 @@ func (r *Expenses) Insert(ctx context.Context, tx domain.Transaction) (domain.Tr
 
 func (r *Expenses) List(ctx context.Context) ([]domain.Transaction, error) {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT id, amount, category, COALESCE(description, ''), date FROM expenses ORDER BY date DESC, id DESC`)
+		`SELECT id, amount, category, COALESCE(description, ''), date FROM expenses WHERE account_id IS NOT DISTINCT FROM $1 ORDER BY date DESC, id DESC`, domain.Account(ctx))
 	if err != nil {
 		return nil, fmt.Errorf("не удалось получить транзакции: %w", err)
 	}
@@ -105,7 +105,7 @@ func (r *Expenses) List(ctx context.Context) ([]domain.Transaction, error) {
 
 func (r *Expenses) SumByCategory(ctx context.Context, category string) (float64, error) {
 	var total float64
-	err := r.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(amount), 0) FROM expenses WHERE category = $1`, category).Scan(&total)
+	err := r.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(amount), 0) FROM expenses WHERE category = $1 AND account_id IS NOT DISTINCT FROM $2`, category, domain.Account(ctx)).Scan(&total)
 	if err != nil {
 		return 0, fmt.Errorf("не удалось посчитать расходы по категории «%s»: %w", category, err)
 	}
@@ -114,8 +114,8 @@ func (r *Expenses) SumByCategory(ctx context.Context, category string) (float64,
 
 func (r *Expenses) CategoriesByPeriod(ctx context.Context, from, to time.Time) ([]string, error) {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT DISTINCT category FROM expenses WHERE date BETWEEN $1 AND $2 ORDER BY category`,
-		from, to,
+		`SELECT DISTINCT category FROM expenses WHERE date BETWEEN $1 AND $2 AND account_id IS NOT DISTINCT FROM $3 ORDER BY category`,
+		from, to, domain.Account(ctx),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("не удалось построить отчёт: %w", err)
@@ -139,8 +139,8 @@ func (r *Expenses) CategoriesByPeriod(ctx context.Context, from, to time.Time) (
 func (r *Expenses) SumByCategoryAndPeriod(ctx context.Context, category string, from, to time.Time) (float64, error) {
 	var total float64
 	err := r.db.QueryRowContext(ctx,
-		`SELECT COALESCE(SUM(amount), 0) FROM expenses WHERE category = $1 AND date BETWEEN $2 AND $3`,
-		category, from, to,
+		`SELECT COALESCE(SUM(amount), 0) FROM expenses WHERE category = $1 AND date BETWEEN $2 AND $3 AND account_id IS NOT DISTINCT FROM $4`,
+		category, from, to, domain.Account(ctx),
 	).Scan(&total)
 	if err != nil {
 		return 0, fmt.Errorf("не удалось посчитать расходы по категории «%s» за период: %w", category, err)

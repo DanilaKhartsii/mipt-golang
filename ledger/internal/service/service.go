@@ -123,7 +123,7 @@ func (s *implementation) GetReportSummary(ctx context.Context, from, to time.Tim
 			return domain.ReportSummary{}, err
 		}
 		log.Printf("Ledger: отчёт %s взят из кеша", key)
-		return cached, nil
+		return s.applyBudgets(ctx, cached)
 	}
 	report, err := s.calculateReport(ctx, from, to)
 	if err != nil {
@@ -133,6 +133,27 @@ func (s *implementation) GetReportSummary(ctx context.Context, from, to time.Tim
 	s.writeCache(ctx, key, report)
 	if err := ctx.Err(); err != nil {
 		return domain.ReportSummary{}, err
+	}
+	return s.applyBudgets(ctx, report)
+}
+
+func (s *implementation) applyBudgets(ctx context.Context, report domain.ReportSummary) (domain.ReportSummary, error) {
+	if len(report.Categories) == 0 {
+		return report, nil
+	}
+	budgets, err := s.ListBudgets(ctx)
+	if err != nil {
+		return domain.ReportSummary{}, err
+	}
+	limits := make(map[string]float64, len(budgets))
+	for _, budget := range budgets {
+		limits[budget.Category] = budget.Limit
+	}
+	for i, item := range report.Categories {
+		if limit := limits[item.Category]; limit > 0 {
+			percent := math.Round(item.Total/limit*10000) / 100
+			report.Categories[i].BudgetPercent = &percent
+		}
 	}
 	return report, nil
 }
@@ -222,7 +243,7 @@ func (s *implementation) readCache(ctx context.Context, key string, v any) bool 
 	if s.cache == nil {
 		return false
 	}
-	found, err := s.cache.Get(ctx, key, v)
+	found, err := s.cache.Get(ctx, accountCacheKey(ctx, key), v)
 	if err != nil {
 		log.Printf("Ledger: не удалось прочитать кеш %s: %v", key, err)
 		return false
@@ -234,7 +255,7 @@ func (s *implementation) writeCache(ctx context.Context, key string, v any) {
 	if s.cache == nil {
 		return
 	}
-	if err := s.cache.Set(ctx, key, v, cacheTTL); err != nil {
+	if err := s.cache.Set(ctx, accountCacheKey(ctx, key), v, cacheTTL); err != nil {
 		log.Printf("Ledger: не удалось записать кеш %s: %v", key, err)
 	}
 }
@@ -243,7 +264,14 @@ func (s *implementation) deleteCache(ctx context.Context, key string) {
 	if s.cache == nil {
 		return
 	}
-	if err := s.cache.Delete(ctx, key); err != nil {
+	if err := s.cache.Delete(ctx, accountCacheKey(ctx, key)); err != nil {
 		log.Printf("Ledger: не удалось удалить кеш %s: %v", key, err)
 	}
+}
+
+func accountCacheKey(ctx context.Context, key string) string {
+	if id := domain.Account(ctx); id != nil {
+		return fmt.Sprintf("account:%d:%s", *id, key)
+	}
+	return "legacy:" + key
 }

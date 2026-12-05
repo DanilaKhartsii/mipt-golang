@@ -11,7 +11,9 @@ import (
 	"os"
 	"time"
 
+	authpb "gateway/auth/v1"
 	"gateway/internal/api"
+	"gateway/internal/session"
 	"gateway/internal/web"
 	pb "gateway/ledger/v1"
 	"google.golang.org/grpc"
@@ -30,6 +32,15 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	tokens, err := session.FromEnv()
+	if err != nil {
+		return err
+	}
+	authConn, err := grpc.NewClient(cmp.Or(os.Getenv("AUTH_ADDR"), "localhost:50052"), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		return err
+	}
+	defer authConn.Close()
 	target := cmp.Or(os.Getenv("LEDGER_ADDR"), "localhost:50051")
 	conn, err := grpc.NewClient(target,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
@@ -50,7 +61,8 @@ func run() error {
 	log.Printf("Gateway: подключение к Ledger %s установлено", target)
 	addr := net.JoinHostPort("", cmp.Or(os.Getenv("GATEWAY_PORT"), "8080"))
 	log.Printf("Gateway service started on %s (request timeout: %s)", addr, timeout)
-	return http.ListenAndServe(addr, web.NewRouter(api.NewRouter(pb.NewLedgerServiceClient(conn), timeout)))
+	router := api.NewRouter(pb.NewLedgerServiceClient(conn), timeout)
+	return http.ListenAndServe(addr, web.NewRouter(api.WithAuth(router, authpb.NewAuthServiceClient(authConn), tokens, timeout)))
 }
 
 func requestTimeoutFromEnv() (time.Duration, error) {

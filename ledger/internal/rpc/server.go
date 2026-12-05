@@ -113,7 +113,7 @@ func (s Server) GetReportSummary(ctx context.Context, req *pb.ReportSummaryReque
 	}
 	result := &pb.ReportSummaryResponse{Total: report.Total}
 	for _, item := range report.Categories {
-		result.Categories = append(result.Categories, &pb.CategorySummary{Category: item.Category, Total: item.Total})
+		result.Categories = append(result.Categories, &pb.CategorySummary{Category: item.Category, Total: item.Total, BudgetPercent: item.BudgetPercent})
 	}
 	return result, nil
 }
