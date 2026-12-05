@@ -24,6 +24,9 @@ func (u *CategoryUnitOfWork) WithinCategory(ctx context.Context, category string
 	defer tx.Rollback()
 
 	// Одинаковая категория получает один advisory lock во всех экземплярах Gateway.
+	if id := domain.Account(ctx); id != nil {
+		category = fmt.Sprintf("%d:%s", *id, category)
+	}
 	var locked any
 	if err := tx.QueryRowContext(ctx, `SELECT pg_advisory_xact_lock(1789, hashtext($1))`, category).Scan(&locked); err != nil {
 		return fmt.Errorf("не удалось заблокировать категорию «%s»: %w", category, err)

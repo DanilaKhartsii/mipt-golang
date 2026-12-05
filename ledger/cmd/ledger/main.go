@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"errors"
 	"log"
 	"math"
 	"net"
@@ -21,6 +22,10 @@ func main() {
 }
 
 func run() error {
+	secret := []byte(os.Getenv("JWT_SECRET"))
+	if len(secret) < 32 {
+		return errors.New("JWT_SECRET должен содержать минимум 32 байта")
+	}
 	svc, closeFn, err := ledger.NewService(context.Background())
 	if err != nil {
 		return err
@@ -30,7 +35,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	server := grpc.NewServer(grpc.MaxRecvMsgSize(math.MaxInt32))
+	server := grpc.NewServer(grpc.UnaryInterceptor(rpc.AccountContext(secret)), grpc.MaxRecvMsgSize(math.MaxInt32))
 	pb.RegisterLedgerServiceServer(server, rpc.Server{Service: svc})
 	log.Printf("Ledger: gRPC слушает %s", listener.Addr())
 	return server.Serve(listener)

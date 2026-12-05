@@ -46,6 +46,10 @@ func writeServiceError(w http.ResponseWriter, r *http.Request, err error) {
 		return
 	}
 	switch status.Code(err) {
+	case codes.Unauthenticated:
+		writeError(w, http.StatusUnauthorized, status.Convert(err).Message())
+	case codes.AlreadyExists:
+		writeError(w, http.StatusConflict, status.Convert(err).Message())
 	case codes.InvalidArgument:
 		writeError(w, http.StatusBadRequest, status.Convert(err).Message())
 	case codes.Aborted, codes.FailedPrecondition:

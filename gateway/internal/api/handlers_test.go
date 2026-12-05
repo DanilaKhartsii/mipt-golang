@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
+	"github.com/golang-jwt/jwt/v5"
 	"log"
 	"net"
 	"net/http"
@@ -22,6 +24,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
@@ -63,7 +66,8 @@ func runDatabaseTests(m *testing.M, dsn string) (int, error) {
 	addr := listener.Addr().(*net.TCPAddr)
 	listener.Close()
 	ledger := exec.Command(binary)
-	ledger.Env = append(os.Environ(), "DATABASE_URL="+dsn, "LEDGER_PORT="+strconv.Itoa(addr.Port), "REDIS_ADDR=")
+	const testSecret = "cashcraft-integration-test-signing-key"
+	ledger.Env = append(os.Environ(), "JWT_SECRET="+testSecret, "DATABASE_URL="+dsn, "LEDGER_PORT="+strconv.Itoa(addr.Port), "REDIS_ADDR=")
 	ledger.Stderr = os.Stderr
 	if err := ledger.Start(); err != nil {
 		return 1, err
@@ -72,7 +76,25 @@ func runDatabaseTests(m *testing.M, dsn string) (int, error) {
 		ledger.Process.Kill()
 		ledger.Wait()
 	}()
-	conn, err := grpc.NewClient(addr.String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	fixture, err = sql.Open("pgx", dsn)
+	if err != nil {
+		return 1, err
+	}
+	defer fixture.Close()
+	var accountID string
+	err = fixture.QueryRow("INSERT INTO accounts(login,password_hash) VALUES ($1,'unused') RETURNING id", fmt.Sprintf("gateway-test-%d", time.Now().UnixNano())).Scan(&accountID)
+	if err != nil {
+		return 1, err
+	}
+	defer fixture.Exec("DELETE FROM accounts WHERE id=$1", accountID)
+	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.RegisteredClaims{Issuer: "cashcraft-auth", Audience: jwt.ClaimStrings{"cashcraft-gateway"}, Subject: accountID, ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour))}).SignedString([]byte(testSecret))
+	if err != nil {
+		return 1, err
+	}
+	identity := func(ctx context.Context, method string, req, reply any, conn *grpc.ClientConn, invoke grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+		return invoke(metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+token), method, req, reply, conn, opts...)
+	}
+	conn, err := grpc.NewClient(addr.String(), grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithUnaryInterceptor(identity))
 	if err != nil {
 		return 1, err
 	}
@@ -83,11 +105,6 @@ func runDatabaseTests(m *testing.M, dsn string) (int, error) {
 	if _, err := testClient.ListTransactions(ctx, &emptypb.Empty{}, grpc.WaitForReady(true)); err != nil {
 		return 1, err
 	}
-	fixture, err = sql.Open("pgx", dsn)
-	if err != nil {
-		return 1, err
-	}
-	defer fixture.Close()
 	return m.Run(), nil
 }
 

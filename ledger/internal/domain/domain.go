@@ -43,8 +43,9 @@ func (tx Transaction) Validate() error {
 }
 
 type CategorySummary struct {
-	Category string  `json:"category"`
-	Total    float64 `json:"total"`
+	Category      string   `json:"category"`
+	Total         float64  `json:"total"`
+	BudgetPercent *float64 `json:"budget_percent"`
 }
 
 type ReportSummary struct {

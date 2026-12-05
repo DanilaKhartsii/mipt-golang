@@ -49,8 +49,9 @@ type BudgetResponse struct {
 }
 
 type CategorySummaryResponse struct {
-	Category string  `json:"category"`
-	Total    float64 `json:"total"`
+	Category      string   `json:"category"`
+	Total         float64  `json:"total"`
+	BudgetPercent *float64 `json:"budget_percent"`
 }
 
 type ReportSummaryResponse struct {
@@ -127,7 +128,7 @@ func newReportSummaryResponse(from, to time.Time, report *pb.ReportSummaryRespon
 	for _, s := range report.Categories {
 		categories = append(categories, CategorySummaryResponse{
 			Category: s.Category,
-			Total:    s.Total,
+			Total:    s.Total, BudgetPercent: s.BudgetPercent,
 		})
 	}
 

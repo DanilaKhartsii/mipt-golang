@@ -16,6 +16,7 @@ PROTO := proto/ledger/v1/ledger.proto
 
 build:
 	go build -C gateway -o ../bin/gateway .
+	go build -C gateway -o ../bin/auth ./cmd/auth
 	go build -C ledger -o ../bin/ledger ./cmd/ledger
 
 test:
@@ -37,3 +38,4 @@ logs:
 proto:
 	protoc -I ./proto --go_out=./ledger --go_opt=paths=source_relative --go-grpc_out=./ledger --go-grpc_opt=paths=source_relative $(PROTO)
 	protoc -I ./proto --go_out=./gateway --go_opt=paths=source_relative --go-grpc_out=./gateway --go-grpc_opt=paths=source_relative $(PROTO)
+	protoc -I ./proto --go_out=./gateway --go_opt=paths=source_relative --go-grpc_out=./gateway --go-grpc_opt=paths=source_relative proto/auth/v1/auth.proto

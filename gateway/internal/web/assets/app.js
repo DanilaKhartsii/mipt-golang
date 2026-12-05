@@ -5,6 +5,7 @@ const money = new Intl.NumberFormat("ru-RU", { style: "currency", currency: "RUB
 const dateFormat = new Intl.DateTimeFormat("ru-RU", { day: "2-digit", month: "short", year: "numeric" });
 const state = { transactions: [], budgets: [], loaded: false, busy: false, importing: false, refresh: 0 };
 let importController;
+let token = "";
 
 function today() {
   const date = new Date();
@@ -26,13 +27,18 @@ function createNode(tag, text, className) {
 }
 
 async function request(path, options = {}) {
-  const response = await fetch(path, { ...options, headers: { "Content-Type": "application/json" } });
+  const response = await fetch(path, { ...options, headers: { "Content-Type": "application/json", ...(token ? { Authorization: "Bearer " + token } : {}) } });
   let data;
   try {
     data = await response.json();
   } catch (error) {
     if (error.name === "AbortError") throw error;
     throw new Error("Не удалось прочитать ответ сервера. Проверь, что запущен Gateway.");
+  }
+  if (response.status === 401 && token) {
+    token = "";
+    window.location.reload();
+    throw new Error("Сеанс истёк. Войдите заново.");
   }
   if (!response.ok) {
     const error = new Error(data.error || `Ошибка сервера: HTTP ${response.status}`);
@@ -304,4 +310,18 @@ element("search").addEventListener("input", renderTransactions);
 element("refresh").addEventListener("click", refreshData);
 element("transaction-date").value = today();
 insertSample();
-refreshData();
+element("login-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  try {
+    const credentials = Object.fromEntries(new FormData(form));
+    const { data } = await request("/api/auth/login", { method: "POST", body: JSON.stringify(credentials) });
+    token = data.access_token;
+    form.reset();
+    form.hidden = true;
+    await refreshData();
+  } catch (error) {
+    message("load-message", error.message, "error");
+  }
+});
+element("connection").textContent = "Требуется вход";

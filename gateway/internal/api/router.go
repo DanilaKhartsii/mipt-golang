@@ -12,6 +12,8 @@ const apiPrefix = "/api"
 func NewRouter(client pb.LedgerServiceClient, timeout time.Duration) http.Handler {
 	h := handlers{client: client}
 	api := http.NewServeMux()
+	api.HandleFunc("POST /transactions/import.csv", h.importCSV)
+	api.HandleFunc("GET /transactions/export.csv", h.exportCSV)
 	api.HandleFunc("POST /transactions", h.createTransaction)
 	api.HandleFunc("GET /transactions", h.listTransactions)
 	api.HandleFunc("/transactions", methodNotAllowed(http.MethodGet, http.MethodPost))
