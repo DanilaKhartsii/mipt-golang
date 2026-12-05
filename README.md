@@ -2,13 +2,60 @@
 
 Требуется Go 1.26+.
 
+## ДЗ 12 — локальный запуск
+
+Gateway принимает HTTP-запросы и передаёт их Ledger по gRPC. Ledger применяет правила бюджета, сохраняет данные в PostgreSQL, выполняет конкурентный расчёт отчёта и пакетный импорт.
+
+Из корня репозитория выполните команды ниже. Понадобятся Docker Compose, Make и Goose в `PATH` или `$(go env GOPATH)/bin`. Для миграции уже запущенной БД укажите её DSN в `DATABASE_URL`. При использовании внешней БД для Ledger укажите также `COMPOSE_DATABASE_URL` и выделите свободный `POSTGRES_PORT` для контейнера `db`.
+
+```bash
+cp .env.example .env       # заполните значения для своего окружения
+docker compose up -d --wait db
+make migrate-up
+make compose-up
+curl http://localhost:8080/ping
+curl http://localhost:8080/api/transactions
+```
+
+| Переменная | Назначение и значение по умолчанию |
+|---|---|
+| `DATABASE_URL` | DSN для Goose и локального процесса Ledger. В примере хост — `localhost:5432`. |
+| `COMPOSE_DATABASE_URL` | DSN для Ledger в контейнере. По умолчанию Compose формирует его из параметров PostgreSQL с адресом `db:5432`. Для внешней БД укажите доступный из контейнера адрес этой же базы. |
+| `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | Начальные настройки PostgreSQL. В примере — `postgres`, `postgres`, `cashapp`. |
+| `POSTGRES_PORT` | Порт БД на хосте, по умолчанию `5432`. Если порт занят, измените его и порт в `DATABASE_URL`. |
+| `LEDGER_PORT` | Порт gRPC-сервера на всех интерфейсах, по умолчанию `50051`. В Compose доступен внутри сети проекта. |
+| `LEDGER_ADDR` | Адрес для Gateway. В Compose по умолчанию `ledger:${LEDGER_PORT}`, вне Compose — `localhost:50051`. |
+| `GATEWAY_PORT` | Порт HTTP внутри контейнера и на хосте, по умолчанию `8080`. |
+| `REQUEST_TIMEOUT` | Дедлайн HTTP-запроса, передаваемый в gRPC. По умолчанию `2s`. На первое подключение к Ledger при старте Gateway отводится 10 секунд. |
+| `REDIS_ADDR`, `REDIS_DB`, `REDIS_PASSWORD` | Кеш опционален. При пустом адресе Ledger работает с PostgreSQL. Для внешнего Redis задайте адрес, при необходимости номер базы и пароль. По умолчанию номер базы — 0. |
+
+Для Redis из Compose укажите `REDIS_ADDR=redis:6379` в `.env`, запустите `docker compose --profile cache up -d --wait redis`, затем выполните `make compose-up`.
+
+### Контракт и команды разработки
+
+Код gRPC хранится в каждом Go-модуле. После изменения `proto/ledger/v1/ledger.proto` перегенерируйте обе копии. Для генерации нужен компилятор `protoc` со стандартными определениями protobuf.
+
+```bash
+go install google.golang.org/protobuf/cmd/protoc-gen-go@latest
+go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest
+make proto
+```
+
+- `make build` создаёт `bin/gateway` и `bin/ledger`.
+- `make test` выполняет тесты обоих модулей. Для интеграционных тестов задайте `TEST_DATABASE_URL` **отдельной тестовой базы** с применёнными миграциями. Тесты очищают её таблицы.
+- `make migrate-down` откатывает последнюю применённую миграцию.
+- `make logs` показывает поток логов Gateway и PostgreSQL. Лог запуска Ledger доступен через `docker compose logs ledger`.
+- `make compose-down` останавливает стенд и сохраняет том базы данных.
+
+Для проверки операций записи, пакетного импорта и отчёта используйте примеры curl из раздела «Проверка API и записи в БД». Невалидный запрос возвращает HTTP 400, превышение бюджета — 409, истечение дедлайна — 504, внутренняя ошибка — 500.
+
 ## Интерфейс приложения
 
 После запуска Gateway откройте **http://localhost:8080/**: здесь можно задать бюджет,
 добавить расход, отправить пакет транзакций и увидеть, какие записи сохранились, а какие были отклонены.
 В редакторе уже есть пример; пояснение под ним помогает проверить ограничение бюджета.
 Страница работает с настоящим API и PostgreSQL, без отдельного сервера фронтенда и npm-сборки.
-Порядок запуска PostgreSQL, Redis и Gateway описан в [gateway/README.md](gateway/README.md).
+Порядок запуска для текущей версии приведён выше. Ниже сохранена история предыдущих заданий.
 
 ## hw-1
 

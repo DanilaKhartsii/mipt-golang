@@ -6,45 +6,41 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
-	"time"
 
-	"ledger"
+	pb "gateway/ledger/v1"
+	"google.golang.org/grpc"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 type importService struct {
 	validationService
-	importTransactions func(context.Context, []ledger.Transaction, int) (ledger.ImportSummary, error)
+	importTransactions func(context.Context, *pb.ImportTransactionsRequest) (*pb.ImportTransactionsResponse, error)
 }
 
-func (s importService) ImportTransactions(ctx context.Context, transactions []ledger.Transaction, workers int) (ledger.ImportSummary, error) {
-	return s.importTransactions(ctx, transactions, workers)
+func (s importService) ImportTransactions(ctx context.Context, req *pb.ImportTransactionsRequest, _ ...grpc.CallOption) (*pb.ImportTransactionsResponse, error) {
+	return s.importTransactions(ctx, req)
 }
 
 func TestImportAPIMapsOriginalIndices(t *testing.T) {
 	for _, query := range []string{"", "?workers=1", "?workers=64"} {
 		t.Run(query, func(t *testing.T) {
-			wantWorkers := ledger.DefaultImportWorkers
+			wantWorkers := int32(4)
 			if query == "?workers=1" {
 				wantWorkers = 1
 			} else if query == "?workers=64" {
 				wantWorkers = 64
 			}
 			type contextKey struct{}
-			svc := importService{importTransactions: func(ctx context.Context, transactions []ledger.Transaction, workers int) (ledger.ImportSummary, error) {
-				if ctx.Value(contextKey{}) != "import" || workers != wantWorkers {
-					t.Errorf("контекст или число воркеров не переданы: workers = %d", workers)
+			svc := importService{importTransactions: func(ctx context.Context, req *pb.ImportTransactionsRequest) (*pb.ImportTransactionsResponse, error) {
+				if ctx.Value(contextKey{}) != "import" || req.Workers != wantWorkers {
+					t.Errorf("workers=%d", req.Workers)
 				}
-				want := []ledger.Transaction{
-					{Amount: 10, Category: "еда", Description: "обед", Date: time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC)},
-					{Amount: 0, Category: "еда", Date: time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC)},
+				if len(req.Transactions) != 4 || req.Transactions[1].Description != "обед" || req.Transactions[0].Date != "не дата" {
+					t.Errorf("transactions=%v", req.Transactions)
 				}
-				if !slices.Equal(transactions, want) {
-					t.Errorf("transactions = %+v, want %+v", transactions, want)
-				}
-				return ledger.ImportSummary{Accepted: 1, Rejected: 1, Errors: []ledger.ImportError{{Index: 1, Error: "сумма транзакции должна быть больше 0"}}}, nil
+				return &pb.ImportTransactionsResponse{Accepted: 1, Rejected: 3, Errors: []*pb.ImportError{{Index: 2, Error: "сумма"}, {Index: 0, Error: "дата"}, {Index: 3, Error: "дата"}}}, nil
 			}}
 			body := `[
 				{"amount":1,"category":"еда","date":"не дата"},
@@ -73,11 +69,17 @@ func TestImportAPIMapsOriginalIndices(t *testing.T) {
 func TestImportAPIEmptyAndAllRejected(t *testing.T) {
 	for _, body := range []string{"[]", `[{"date":"invalid"}]`} {
 		t.Run(body, func(t *testing.T) {
-			svc := importService{importTransactions: func(_ context.Context, transactions []ledger.Transaction, _ int) (ledger.ImportSummary, error) {
-				if len(transactions) != 0 {
-					t.Errorf("transactions = %+v, want empty", transactions)
+			svc := importService{importTransactions: func(_ context.Context, req *pb.ImportTransactionsRequest) (*pb.ImportTransactionsResponse, error) {
+				if body == "[]" {
+					if len(req.Transactions) != 0 {
+						t.Error(req.Transactions)
+					}
+					return &pb.ImportTransactionsResponse{}, nil
 				}
-				return ledger.ImportSummary{}, nil
+				if len(req.Transactions) != 1 || req.Transactions[0].Date != "invalid" {
+					t.Error(req.Transactions)
+				}
+				return &pb.ImportTransactionsResponse{Rejected: 1, Errors: []*pb.ImportError{{Index: 0, Error: "дата"}}}, nil
 			}}
 			rec := httptest.NewRecorder()
 			NewRouter(svc, DefaultRequestTimeout).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/transactions/bulk", strings.NewReader(body)))
@@ -127,8 +129,8 @@ func TestImportAPIBadRequests(t *testing.T) {
 func TestImportAPIServiceErrors(t *testing.T) {
 	for _, serviceErr := range []error{context.Canceled, context.DeadlineExceeded, errors.New("database failure")} {
 		t.Run(serviceErr.Error(), func(t *testing.T) {
-			svc := importService{importTransactions: func(context.Context, []ledger.Transaction, int) (ledger.ImportSummary, error) {
-				return ledger.ImportSummary{Accepted: 1}, fmt.Errorf("import: %w", serviceErr)
+			svc := importService{importTransactions: func(context.Context, *pb.ImportTransactionsRequest) (*pb.ImportTransactionsResponse, error) {
+				return nil, fmt.Errorf("import: %w", serviceErr)
 			}}
 			rec := httptest.NewRecorder()
 			NewRouter(svc, DefaultRequestTimeout).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/transactions/bulk", strings.NewReader("[]")))
@@ -172,8 +174,8 @@ func TestImportAPIWithDatabase(t *testing.T) {
 			t.Errorf("Errors[%d] = %+v, want index %d", i, got.Errors[i], index)
 		}
 	}
-	transactions, err := fixture.Service.ListTransactions(context.Background())
-	if err != nil || len(transactions) != 2 {
+	transactions, err := testClient.ListTransactions(context.Background(), &emptypb.Empty{})
+	if err != nil || len(transactions.Transactions) != 2 {
 		t.Fatalf("ListTransactions() = %+v, %v", transactions, err)
 	}
 }

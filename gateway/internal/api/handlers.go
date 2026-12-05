@@ -1,15 +1,15 @@
 package api
 
 import (
-	"errors"
-	"log"
 	"net/http"
 	"strings"
+	"time"
 
-	"ledger"
+	pb "gateway/ledger/v1"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
-type handlers struct{ service ledger.Service }
+type handlers struct{ client pb.LedgerServiceClient }
 
 func (h handlers) createTransaction(w http.ResponseWriter, r *http.Request) {
 	var req CreateTransactionRequest
@@ -18,34 +18,25 @@ func (h handlers) createTransaction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tx, err := req.toTransaction()
+	created, err := h.client.AddTransaction(r.Context(), req.message())
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeServiceError(w, r, err)
 		return
 	}
-	created, err := h.service.AddTransaction(r.Context(), tx)
-	var validationErr ledger.ValidationError
-	switch {
-	case errors.As(err, &validationErr):
-		writeError(w, http.StatusBadRequest, err.Error())
-	case errors.Is(err, ledger.ErrBudgetExceeded):
-		writeError(w, http.StatusConflict, "budget exceeded")
-	case err != nil:
-		log.Printf("не удалось добавить транзакцию: %v", err)
-		writeServiceError(w, r, err)
-	default:
-		writeJSON(w, http.StatusCreated, newTransactionResponse(created))
-	}
+	writeJSON(w, http.StatusCreated, newTransactionResponse(created))
 }
 
 func (h handlers) listTransactions(w http.ResponseWriter, r *http.Request) {
-	transactions, err := h.service.ListTransactions(r.Context())
+	transactions, err := h.client.ListTransactions(r.Context(), &emptypb.Empty{})
 	if err != nil {
-		log.Printf("не удалось получить транзакции: %v", err)
 		writeServiceError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, newTransactionResponses(transactions))
+	result := make([]TransactionResponse, 0, len(transactions.Transactions))
+	for _, tx := range transactions.Transactions {
+		result = append(result, newTransactionResponse(tx))
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (h handlers) importTransactions(w http.ResponseWriter, r *http.Request) {
@@ -64,29 +55,20 @@ func (h handlers) importTransactions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	transactions := make([]ledger.Transaction, 0, len(req))
-	indices := make([]int, 0, len(req))
-	var conversionErrors []ImportErrorResponse
-	for i, item := range req {
+	batch := &pb.ImportTransactionsRequest{Workers: int32(workers), Transactions: make([]*pb.CreateTransactionRequest, 0, len(req))}
+	for _, item := range req {
 		if r.Context().Err() != nil {
 			writeRequestTimeout(w)
 			return
 		}
-		tx, err := item.toTransaction()
-		if err != nil {
-			conversionErrors = append(conversionErrors, ImportErrorResponse{Index: i, Error: err.Error()})
-			continue
-		}
-		transactions = append(transactions, tx)
-		indices = append(indices, i)
+		batch.Transactions = append(batch.Transactions, item.message())
 	}
-	summary, err := h.service.ImportTransactions(r.Context(), transactions, workers)
+	summary, err := h.client.ImportTransactions(r.Context(), batch)
 	if err != nil {
-		log.Printf("не удалось завершить импорт транзакций (принято %d, отклонено %d): %v", summary.Accepted, summary.Rejected, err)
 		writeServiceError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, newImportSummaryResponse(summary, indices, conversionErrors))
+	writeJSON(w, http.StatusOK, newImportSummaryResponse(summary))
 }
 
 func (h handlers) createBudget(w http.ResponseWriter, r *http.Request) {
@@ -96,28 +78,25 @@ func (h handlers) createBudget(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	b := req.toBudget()
-	if err := h.service.SetBudget(r.Context(), b); err != nil {
-		var validationErr ledger.ValidationError
-		if errors.As(err, &validationErr) {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		log.Printf("не удалось сохранить бюджет: %v", err)
+	b, err := h.client.SetBudget(r.Context(), &pb.CreateBudgetRequest{Category: req.Category, Limit: req.Limit})
+	if err != nil {
 		writeServiceError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, newBudgetResponse(b))
+	writeJSON(w, http.StatusCreated, BudgetResponse{Category: b.Category, Limit: b.Limit})
 }
 
 func (h handlers) listBudgets(w http.ResponseWriter, r *http.Request) {
-	budgets, err := h.service.ListBudgets(r.Context())
+	budgets, err := h.client.ListBudgets(r.Context(), &emptypb.Empty{})
 	if err != nil {
-		log.Printf("не удалось получить бюджеты: %v", err)
 		writeServiceError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, newBudgetResponses(budgets))
+	result := make([]BudgetResponse, 0, len(budgets.Budgets))
+	for _, b := range budgets.Budgets {
+		result = append(result, BudgetResponse{Category: b.Category, Limit: b.Limit})
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (h handlers) reportSummary(w http.ResponseWriter, r *http.Request) {
@@ -127,13 +106,12 @@ func (h handlers) reportSummary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	report, err := h.service.GetReportSummary(r.Context(), from, to)
+	report, err := h.client.GetReportSummary(r.Context(), &pb.ReportSummaryRequest{From: from.Format(time.DateOnly), To: to.Format(time.DateOnly)})
 	if err != nil {
-		log.Printf("не удалось построить отчёт: %v", err)
 		writeServiceError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, newReportSummaryResponse(report))
+	writeJSON(w, http.StatusOK, newReportSummaryResponse(from, to, report))
 }
 
 func ping(w http.ResponseWriter, _ *http.Request) {

@@ -14,7 +14,7 @@ FROM alpine:3.23 AS runner
 RUN addgroup -S app && adduser -S -G app app
 WORKDIR /app
 COPY --from=builder /out/ledger ./ledger
-COPY --from=builder /src/ledger/budgets.json ./budgets.json
 USER app
 
+EXPOSE 50051
 CMD ["./ledger"]

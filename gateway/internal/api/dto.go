@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"time"
 
-	"ledger"
+	pb "gateway/ledger/v1"
 )
 
 type CreateTransactionRequest struct {
@@ -60,86 +60,36 @@ type ReportSummaryResponse struct {
 	Total      float64                   `json:"total"`
 }
 
-func (r CreateTransactionRequest) toTransaction() (ledger.Transaction, error) {
-	tx := ledger.Transaction{
-		Amount:      r.Amount,
-		Category:    r.Category,
-		Description: r.Description,
-	}
-	if r.Date == "" {
-		return tx, nil
-	}
-
-	date, err := time.Parse(time.DateOnly, r.Date)
-	if err != nil {
-		return ledger.Transaction{}, fmt.Errorf("дата транзакции должна быть в формате ГГГГ-ММ-ДД: %q", r.Date)
-	}
-	tx.Date = date
-	return tx, nil
+func (r CreateTransactionRequest) message() *pb.CreateTransactionRequest {
+	return &pb.CreateTransactionRequest{Amount: r.Amount, Category: r.Category, Description: r.Description, Date: r.Date}
 }
 
-func newTransactionResponse(tx ledger.Transaction) TransactionResponse {
-	return TransactionResponse{
-		ID:          tx.ID,
-		Amount:      tx.Amount,
-		Category:    tx.Category,
-		Description: tx.Description,
-		Date:        tx.Date.Format(time.DateOnly),
-	}
+func newTransactionResponse(tx *pb.Transaction) TransactionResponse {
+	return TransactionResponse{ID: int(tx.Id), Amount: tx.Amount, Category: tx.Category, Description: tx.Description, Date: tx.Date}
 }
 
-func newTransactionResponses(transactions []ledger.Transaction) []TransactionResponse {
-	result := make([]TransactionResponse, 0, len(transactions))
-	for _, tx := range transactions {
-		result = append(result, newTransactionResponse(tx))
-	}
-	return result
-}
+const (
+	defaultImportWorkers = 4
+	maxImportWorkers     = 64
+)
 
 func parseImportWorkers(query url.Values) (int, error) {
 	if !query.Has("workers") {
-		return ledger.DefaultImportWorkers, nil
+		return defaultImportWorkers, nil
 	}
 	workers, err := strconv.Atoi(query.Get("workers"))
-	if err != nil || workers < 1 || workers > ledger.MaxImportWorkers {
-		return 0, fmt.Errorf("параметр workers должен быть целым числом от 1 до %d", ledger.MaxImportWorkers)
+	if err != nil || workers < 1 || workers > maxImportWorkers {
+		return 0, fmt.Errorf("параметр workers должен быть целым числом от 1 до %d", maxImportWorkers)
 	}
 	return workers, nil
 }
 
-func newImportSummaryResponse(summary ledger.ImportSummary, indices []int, conversionErrors []ImportErrorResponse) ImportSummaryResponse {
-	result := ImportSummaryResponse{
-		Accepted: summary.Accepted,
-		Rejected: summary.Rejected + int64(len(conversionErrors)),
-		Errors:   make([]ImportErrorResponse, 0, len(summary.Errors)+len(conversionErrors)),
-	}
-	result.Errors = append(result.Errors, conversionErrors...)
-	for _, item := range summary.Errors {
-		result.Errors = append(result.Errors, ImportErrorResponse{Index: indices[item.Index], Error: item.Error})
+func newImportSummaryResponse(summary *pb.ImportTransactionsResponse) ImportSummaryResponse {
+	result := ImportSummaryResponse{Accepted: summary.Accepted, Rejected: summary.Rejected, Errors: make([]ImportErrorResponse, 0, len(summary.Errors))}
+	for _, e := range summary.Errors {
+		result.Errors = append(result.Errors, ImportErrorResponse{Index: int(e.Index), Error: e.Error})
 	}
 	slices.SortFunc(result.Errors, func(a, b ImportErrorResponse) int { return cmp.Compare(a.Index, b.Index) })
-	return result
-}
-
-func (r CreateBudgetRequest) toBudget() ledger.Budget {
-	return ledger.Budget{
-		Category: r.Category,
-		Limit:    r.Limit,
-	}
-}
-
-func newBudgetResponse(b ledger.Budget) BudgetResponse {
-	return BudgetResponse{
-		Category: b.Category,
-		Limit:    b.Limit,
-	}
-}
-
-func newBudgetResponses(budgets []ledger.Budget) []BudgetResponse {
-	result := make([]BudgetResponse, 0, len(budgets))
-	for _, b := range budgets {
-		result = append(result, newBudgetResponse(b))
-	}
 	return result
 }
 
@@ -172,7 +122,7 @@ func parseQueryDate(query url.Values, name string) (time.Time, error) {
 	return date, nil
 }
 
-func newReportSummaryResponse(report ledger.ReportSummary) ReportSummaryResponse {
+func newReportSummaryResponse(from, to time.Time, report *pb.ReportSummaryResponse) ReportSummaryResponse {
 	categories := make([]CategorySummaryResponse, 0, len(report.Categories))
 	for _, s := range report.Categories {
 		categories = append(categories, CategorySummaryResponse{
@@ -182,8 +132,8 @@ func newReportSummaryResponse(report ledger.ReportSummary) ReportSummaryResponse
 	}
 
 	return ReportSummaryResponse{
-		From:       report.From.Format(time.DateOnly),
-		To:         report.To.Format(time.DateOnly),
+		From:       from.Format(time.DateOnly),
+		To:         to.Format(time.DateOnly),
 		Categories: categories,
 		Total:      report.Total,
 	}
