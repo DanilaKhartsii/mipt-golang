@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type errorResponse struct {
@@ -42,5 +45,15 @@ func writeServiceError(w http.ResponseWriter, r *http.Request, err error) {
 		writeRequestTimeout(w)
 		return
 	}
-	writeError(w, http.StatusInternalServerError, "internal server error")
+	switch status.Code(err) {
+	case codes.InvalidArgument:
+		writeError(w, http.StatusBadRequest, status.Convert(err).Message())
+	case codes.Aborted, codes.FailedPrecondition:
+		writeError(w, http.StatusConflict, "budget exceeded")
+	case codes.DeadlineExceeded:
+		writeRequestTimeout(w)
+	default:
+		log.Printf("Ledger RPC: %v", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+	}
 }

@@ -2,40 +2,93 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"ledger"
-	"ledger/testkit"
+	pb "gateway/ledger/v1"
+	_ "github.com/jackc/pgx/v5/stdlib"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 const jsonContentType = "application/json; charset=utf-8"
 
-var fixture *testkit.Fixture
+var fixture *sql.DB
+var testClient pb.LedgerServiceClient = validationService{}
 
-// Тесты работают с общей тестовой БД ledger, поэтому не параллельные и сбрасывают состояние в каждом подтесте.
-// Без TEST_DATABASE_URL тесты, которым нужна БД, пропускаются; проверки ответов 400 работают и без неё.
-
+// При заданной тестовой БД запускаем отдельный Ledger с тем же DSN.
 func TestMain(m *testing.M) {
-	if dsn := os.Getenv("TEST_DATABASE_URL"); dsn != "" {
-		var err error
-		fixture, err = testkit.Open(context.Background(), dsn)
-		if err != nil {
-			log.Fatalf("не удалось подключиться к тестовой БД: %v", err)
-		}
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		os.Exit(m.Run())
 	}
-	code := m.Run()
-	if fixture != nil {
-		fixture.Close()
+	code, err := runDatabaseTests(m, dsn)
+	if err != nil {
+		log.Fatal(err)
 	}
 	os.Exit(code)
+}
+
+func runDatabaseTests(m *testing.M, dsn string) (int, error) {
+	dir, err := os.MkdirTemp("", "gateway-ledger-test")
+	if err != nil {
+		return 1, err
+	}
+	defer os.RemoveAll(dir)
+	binary := filepath.Join(dir, "ledger")
+	build := exec.Command("go", "build", "-C", "../../../ledger", "-o", binary, "./cmd/ledger")
+	build.Stderr = os.Stderr
+	if err := build.Run(); err != nil {
+		return 1, err
+	}
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return 1, err
+	}
+	addr := listener.Addr().(*net.TCPAddr)
+	listener.Close()
+	ledger := exec.Command(binary)
+	ledger.Env = append(os.Environ(), "DATABASE_URL="+dsn, "LEDGER_PORT="+strconv.Itoa(addr.Port), "REDIS_ADDR=")
+	ledger.Stderr = os.Stderr
+	if err := ledger.Start(); err != nil {
+		return 1, err
+	}
+	defer func() {
+		ledger.Process.Kill()
+		ledger.Wait()
+	}()
+	conn, err := grpc.NewClient(addr.String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		return 1, err
+	}
+	defer conn.Close()
+	testClient = pb.NewLedgerServiceClient(conn)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if _, err := testClient.ListTransactions(ctx, &emptypb.Empty{}, grpc.WaitForReady(true)); err != nil {
+		return 1, err
+	}
+	fixture, err = sql.Open("pgx", dsn)
+	if err != nil {
+		return 1, err
+	}
+	defer fixture.Close()
+	return m.Run(), nil
 }
 
 func TestBudgetsAPI(t *testing.T) {
@@ -130,11 +183,11 @@ func TestTransactionsAPI(t *testing.T) {
 		if got := decodeResponse[errorResponse](t, rec); got != want {
 			t.Errorf("body = %+v, want %+v", got, want)
 		}
-		transactions, err := fixture.Service.ListTransactions(context.Background())
+		transactions, err := testClient.ListTransactions(context.Background(), &emptypb.Empty{})
 		if err != nil {
 			t.Fatalf("Service.ListTransactions() error = %v, want nil", err)
 		}
-		if got := len(transactions); got != 1 {
+		if got := len(transactions.Transactions); got != 1 {
 			t.Errorf("len(Service.ListTransactions()) = %d, want 1", got)
 		}
 	})
@@ -216,7 +269,7 @@ func resetLedger(t *testing.T) {
 func mustResetLedger(t *testing.T) {
 	t.Helper()
 
-	if err := fixture.Reset(context.Background()); err != nil {
+	if _, err := fixture.Exec("TRUNCATE expenses, budgets RESTART IDENTITY"); err != nil {
 		t.Fatalf("ledger.Reset() error = %v, want nil", err)
 	}
 }
@@ -232,44 +285,18 @@ func doRequest(t *testing.T, method, path, body string) *httptest.ResponseRecord
 
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	rec := httptest.NewRecorder()
-	var svc ledger.Service
-	if fixture != nil {
-		svc = fixture.Service
-	} else {
-		svc = validationService{}
-	}
-	NewRouter(svc, DefaultRequestTimeout).ServeHTTP(rec, req)
+	NewRouter(testClient, DefaultRequestTimeout).ServeHTTP(rec, req)
 	return rec
 }
 
-// Без тестовой БД ошибки валидации по-прежнему проверяются через HTTP-слой.
-type validationService struct{}
+// Ошибки ответа Ledger проверяются без подключения к тестовой БД.
+type validationService struct{ pb.LedgerServiceClient }
 
-func (validationService) SetBudget(_ context.Context, b ledger.Budget) error {
-	if err := b.Validate(); err != nil {
-		return ledger.ValidationError{Err: err}
-	}
-	return nil
+func (validationService) SetBudget(context.Context, *pb.CreateBudgetRequest, ...grpc.CallOption) (*pb.Budget, error) {
+	return nil, status.Error(codes.InvalidArgument, "некорректный бюджет")
 }
-
-func (validationService) AddTransaction(_ context.Context, tx ledger.Transaction) (ledger.Transaction, error) {
-	if err := tx.Validate(); err != nil {
-		return ledger.Transaction{}, ledger.ValidationError{Err: err}
-	}
-	return tx, nil
-}
-
-func (validationService) ImportTransactions(context.Context, []ledger.Transaction, int) (ledger.ImportSummary, error) {
-	return ledger.ImportSummary{}, nil
-}
-
-func (validationService) ListBudgets(context.Context) ([]ledger.Budget, error) { return nil, nil }
-func (validationService) ListTransactions(context.Context) ([]ledger.Transaction, error) {
-	return nil, nil
-}
-func (validationService) CategoryTotal(context.Context, string) (float64, error) { return 0, nil }
-func (validationService) GetReportSummary(context.Context, time.Time, time.Time) (ledger.ReportSummary, error) {
-	return ledger.ReportSummary{}, nil
+func (validationService) AddTransaction(context.Context, *pb.CreateTransactionRequest, ...grpc.CallOption) (*pb.Transaction, error) {
+	return nil, status.Error(codes.InvalidArgument, "некорректная транзакция")
 }
 
 func checkResponse(t *testing.T, rec *httptest.ResponseRecorder, wantStatus int) {

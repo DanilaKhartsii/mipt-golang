@@ -9,7 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"ledger"
+	pb "gateway/ledger/v1"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 func TestTimeoutForwardsContextAndResponse(t *testing.T) {
@@ -77,28 +81,28 @@ func (s waitingService) wait(ctx context.Context) error {
 	return ctx.Err()
 }
 
-func (s waitingService) SetBudget(ctx context.Context, _ ledger.Budget) error {
-	return s.wait(ctx)
-}
-
-func (s waitingService) AddTransaction(ctx context.Context, _ ledger.Transaction) (ledger.Transaction, error) {
-	return ledger.Transaction{}, s.wait(ctx)
-}
-
-func (s waitingService) ImportTransactions(ctx context.Context, _ []ledger.Transaction, _ int) (ledger.ImportSummary, error) {
-	return ledger.ImportSummary{}, s.wait(ctx)
-}
-
-func (s waitingService) ListBudgets(ctx context.Context) ([]ledger.Budget, error) {
+func (s waitingService) SetBudget(ctx context.Context, _ *pb.CreateBudgetRequest, _ ...grpc.CallOption) (*pb.Budget, error) {
 	return nil, s.wait(ctx)
 }
 
-func (s waitingService) ListTransactions(ctx context.Context) ([]ledger.Transaction, error) {
+func (s waitingService) AddTransaction(ctx context.Context, _ *pb.CreateTransactionRequest, _ ...grpc.CallOption) (*pb.Transaction, error) {
 	return nil, s.wait(ctx)
 }
 
-func (s waitingService) GetReportSummary(ctx context.Context, _, _ time.Time) (ledger.ReportSummary, error) {
-	return ledger.ReportSummary{}, s.wait(ctx)
+func (s waitingService) ImportTransactions(ctx context.Context, _ *pb.ImportTransactionsRequest, _ ...grpc.CallOption) (*pb.ImportTransactionsResponse, error) {
+	return nil, s.wait(ctx)
+}
+
+func (s waitingService) ListBudgets(ctx context.Context, _ *emptypb.Empty, _ ...grpc.CallOption) (*pb.ListBudgetsResponse, error) {
+	return nil, s.wait(ctx)
+}
+
+func (s waitingService) ListTransactions(ctx context.Context, _ *emptypb.Empty, _ ...grpc.CallOption) (*pb.ListTransactionsResponse, error) {
+	return nil, s.wait(ctx)
+}
+
+func (s waitingService) GetReportSummary(ctx context.Context, _ *pb.ReportSummaryRequest, _ ...grpc.CallOption) (*pb.ReportSummaryResponse, error) {
+	return nil, s.wait(ctx)
 }
 
 func TestTimeoutAppliesToEveryAPIRoute(t *testing.T) {
@@ -144,8 +148,8 @@ type failedReportService struct {
 	err error
 }
 
-func (s failedReportService) GetReportSummary(context.Context, time.Time, time.Time) (ledger.ReportSummary, error) {
-	return ledger.ReportSummary{}, s.err
+func (s failedReportService) GetReportSummary(context.Context, *pb.ReportSummaryRequest, ...grpc.CallOption) (*pb.ReportSummaryResponse, error) {
+	return nil, s.err
 }
 
 func TestReportContextErrors(t *testing.T) {
@@ -156,6 +160,23 @@ func TestReportContextErrors(t *testing.T) {
 			svc := failedReportService{err: fmt.Errorf("report: %w", err)}
 			NewRouter(svc, DefaultRequestTimeout).ServeHTTP(rec, req)
 			checkError(t, rec, http.StatusGatewayTimeout)
+		})
+	}
+}
+
+func TestGRPCStatusMapping(t *testing.T) {
+	for _, tc := range []struct {
+		code       codes.Code
+		httpStatus int
+	}{
+		{codes.InvalidArgument, 400}, {codes.FailedPrecondition, 409}, {codes.Aborted, 409}, {codes.DeadlineExceeded, 504}, {codes.Internal, 500}, {codes.Unavailable, 500}, {codes.Canceled, 500},
+	} {
+		t.Run(tc.code.String(), func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "/api/reports/summary?from=2026-10-01&to=2026-10-31", nil)
+			client := failedReportService{err: status.Error(tc.code, "ledger")}
+			NewRouter(client, DefaultRequestTimeout).ServeHTTP(rec, req)
+			checkError(t, rec, tc.httpStatus)
 		})
 	}
 }

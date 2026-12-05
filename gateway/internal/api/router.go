@@ -4,13 +4,13 @@ import (
 	"net/http"
 	"time"
 
-	"ledger"
+	pb "gateway/ledger/v1"
 )
 
 const apiPrefix = "/api"
 
-func NewRouter(svc ledger.Service, timeout time.Duration) http.Handler {
-	h := handlers{service: svc}
+func NewRouter(client pb.LedgerServiceClient, timeout time.Duration) http.Handler {
+	h := handlers{client: client}
 	api := http.NewServeMux()
 	api.HandleFunc("POST /transactions", h.createTransaction)
 	api.HandleFunc("GET /transactions", h.listTransactions)
