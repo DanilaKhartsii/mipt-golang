@@ -32,6 +32,9 @@ type expenseRepository struct {
 	inserts int
 }
 
+func (r *expenseRepository) ReportVersion(context.Context) (int64, error) {
+	return int64(r.inserts), nil
+}
 func (r *expenseRepository) Insert(_ context.Context, tx domain.Transaction) (domain.Transaction, error) {
 	r.inserts++
 	tx.ID = r.inserts

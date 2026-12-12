@@ -160,14 +160,8 @@ curl -i 'http://localhost:8080/api/reports/summary?from=2026-10-01&to=2026-10-31
 Период без расходов возвращает `{"from":"2026-10-01","to":"2026-10-31","categories":[],"total":0}`.
 В отчёт входят категории с расходами за выбранный период.
 
-Эффект кеша виден в логе Gateway:
-
-```
-Ledger: отчёта report:summary:2026-10-01:2026-10-31 нет в кеше, посчитан по БД
-Ledger: отчёт report:summary:2026-10-01:2026-10-31 взят из кеша
-```
-
-Ключ можно посмотреть и в Redis: `redis-cli ttl report:summary:2026-10-01:2026-10-31`.
+Эффект кеша виден в журнале Ledger по счётчикам `cache_hits_total` и `cache_misses_total`.
+Ключи отчёта для аккаунта 1 можно найти командой `redis-cli --scan --pattern 'account:1:report:summary:*:2026-10-01:2026-10-31'`.
 После перезапуска Gateway запросы `GET /api/transactions` и `GET /api/budgets` возвращают ранее сохранённые данные.
 
 ## Проверка отмены расчёта
@@ -181,7 +175,7 @@ Ledger: отчёт report:summary:2026-10-01:2026-10-31 взят из кеша
 2. Удалите только ключ проверяемого отчёта в тестовой базе Redis:
 
    ```bash
-   redis-cli -n 15 DEL report:summary:2026-10-01:2026-10-31
+   redis-cli -n 15 DEL "account:<id>:report:summary:<версия>:2026-10-01:2026-10-31"
    ```
 
 3. В отдельном терминале подключитесь к **тестовой** БД через `psql "$DATABASE_URL"`

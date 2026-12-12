@@ -19,7 +19,7 @@ make compose-up
 curl http://localhost:8080/ping
 ```
 
-Для запуска с Redis задайте `REDIS_ADDR=redis:6379` в `.env` и перед `make compose-up` выполните `docker compose --profile cache up -d --wait redis`. Сводки кешируются по пользователю и периоду на 30 секунд. Повторите один запрос отчёта дважды и посмотрите `docker compose logs ledger`. В течение TTL сводка может отражать предыдущие расходы.
+Для запуска с Redis задайте `REDIS_ADDR=redis:6379` в `.env` и перед `make compose-up` выполните `docker compose --profile cache up -d --wait redis`. Сводки кешируются по пользователю и периоду на 30 секунд. Повторите один запрос отчёта дважды и посмотрите `docker compose logs ledger`. После записи расхода, в том числе при импорте, Ledger использует новую версию отчётов этого аккаунта.
 
 `DATABASE_URL` указывает на БД для локальных миграций, `COMPOSE_DATABASE_URL` — на эту же БД из контейнеров. Порты по умолчанию: HTTP Gateway — 8080, gRPC Ledger — 50051, gRPC Auth — 50052, PostgreSQL на хосте — 5432. Их меняют `GATEWAY_PORT`, `LEDGER_PORT`, `AUTH_PORT`, `POSTGRES_PORT`. Внутри Compose адреса заданы через `LEDGER_ADDR` и `AUTH_ADDR`. `REQUEST_TIMEOUT` по умолчанию равен `2s`. Один и тот же `JWT_SECRET` длиной от 32 байт нужен всем трём процессам. При обновлении существующей БД старые бюджеты и расходы сохраняются с пустым владельцем и недоступны новым аккаунтам.
 

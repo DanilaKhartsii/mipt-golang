@@ -81,6 +81,12 @@ func (r *Expenses) Insert(ctx context.Context, tx domain.Transaction) (domain.Tr
 	return tx, nil
 }
 
+func (r *Expenses) ReportVersion(ctx context.Context) (int64, error) {
+	var version int64
+	err := r.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT version FROM report_versions WHERE account_id = COALESCE($1::bigint, 0)), 0)`, domain.Account(ctx)).Scan(&version)
+	return version, err
+}
+
 func (r *Expenses) List(ctx context.Context) ([]domain.Transaction, error) {
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT id, amount, category, COALESCE(description, ''), date FROM expenses WHERE account_id IS NOT DISTINCT FROM $1 ORDER BY date DESC, id DESC`, domain.Account(ctx))

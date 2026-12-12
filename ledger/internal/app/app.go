@@ -27,12 +27,8 @@ func New(ctx context.Context) (service.Service, func(), error) {
 			conn.Close()
 			return nil, nil, err
 		}
-		client, err := cache.Open(ctx, cfg)
-		if err != nil {
-			conn.Close()
-			return nil, nil, fmt.Errorf("не удалось подключиться к Redis %s: %w", cfg.Addr, err)
-		}
-		log.Printf("Ledger: подключение к Redis %s (db %d) установлено", cfg.Addr, cfg.DB)
+		client := cache.New(cfg)
+		log.Printf("Ledger: настроен кеш Redis %s (db %d)", cfg.Addr, cfg.DB)
 		c = client
 		closeFn = func() {
 			client.Close()

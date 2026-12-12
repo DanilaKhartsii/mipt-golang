@@ -116,9 +116,17 @@ func (s *implementation) GetReportSummary(ctx context.Context, from, to time.Tim
 	if err := ctx.Err(); err != nil {
 		return domain.ReportSummary{}, err
 	}
-	key := fmt.Sprintf("report:summary:%s:%s", from.Format(time.DateOnly), to.Format(time.DateOnly))
+	var key string
 	var cached domain.ReportSummary
-	if s.readCache(ctx, key, &cached) {
+	if s.cache != nil {
+		version, err := s.expenses.ReportVersion(ctx)
+		if err != nil {
+			log.Printf("Ledger: не удалось прочитать версию отчёта: %v", err)
+		} else {
+			key = fmt.Sprintf("report:summary:%d:%s:%s", version, from.Format(time.DateOnly), to.Format(time.DateOnly))
+		}
+	}
+	if key != "" && s.readCache(ctx, key, &cached) {
 		if err := ctx.Err(); err != nil {
 			return domain.ReportSummary{}, err
 		}
@@ -129,8 +137,9 @@ func (s *implementation) GetReportSummary(ctx context.Context, from, to time.Tim
 	if err != nil {
 		return domain.ReportSummary{}, err
 	}
-	log.Printf("Ledger: отчёта %s нет в кеше, посчитан по БД", key)
-	s.writeCache(ctx, key, report)
+	if key != "" {
+		s.writeCache(ctx, key, report)
+	}
 	if err := ctx.Err(); err != nil {
 		return domain.ReportSummary{}, err
 	}
