@@ -75,6 +75,7 @@ type BudgetRepository interface {
 }
 
 type ExpenseRepository interface {
+	ReportVersion(context.Context) (int64, error)
 	Insert(context.Context, Transaction) (Transaction, error)
 	List(context.Context) ([]Transaction, error)
 	SumByCategory(context.Context, string) (float64, error)

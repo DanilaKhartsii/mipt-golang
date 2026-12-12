@@ -6,14 +6,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/redis/go-redis/v9"
 )
 
-const pingTimeout = 5 * time.Second
+const operationTimeout = 100 * time.Millisecond
 
 type Config struct {
 	Addr     string
@@ -24,6 +26,8 @@ type Config struct {
 // Cache хранит значения в Redis в виде JSON.
 type Cache struct {
 	client *redis.Client
+	hits   atomic.Uint64
+	misses atomic.Uint64
 }
 
 // ConfigFromEnv читает REDIS_ADDR (по умолчанию localhost:6379), REDIS_DB (по умолчанию 0) и REDIS_PASSWORD.
@@ -43,28 +47,30 @@ func ConfigFromEnv() (Config, error) {
 	return cfg, nil
 }
 
-func Open(ctx context.Context, cfg Config) (*Cache, error) {
+func New(cfg Config) *Cache {
 	client := redis.NewClient(&redis.Options{
 		Addr:                  cfg.Addr,
 		Password:              cfg.Password,
 		DB:                    cfg.DB,
 		ContextTimeoutEnabled: true,
+		DialTimeout:           operationTimeout,
+		ReadTimeout:           operationTimeout,
+		WriteTimeout:          operationTimeout,
+		PoolTimeout:           operationTimeout,
+		MaxRetries:            -1,
+		DialerRetries:         1,
 	})
 
-	ctx, cancel := context.WithTimeout(ctx, pingTimeout)
-	defer cancel()
-
-	if err := client.Ping(ctx).Err(); err != nil {
-		client.Close()
-		return nil, fmt.Errorf("Redis недоступен: %w", err)
-	}
-	return &Cache{client: client}, nil
+	return &Cache{client: client}
 }
 
 // Get читает значение по ключу в v. Возвращает false, если ключа нет.
 func (c *Cache) Get(ctx context.Context, key string, v any) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
 	data, err := c.client.Get(ctx, key).Bytes()
 	if errors.Is(err, redis.Nil) {
+		log.Printf("cache_misses_total=%d", c.misses.Add(1))
 		return false, nil
 	}
 	if err != nil {
@@ -74,6 +80,7 @@ func (c *Cache) Get(ctx context.Context, key string, v any) (bool, error) {
 	if err := json.Unmarshal(data, v); err != nil {
 		return false, fmt.Errorf("некорректный JSON в кеше по ключу %s: %w", key, err)
 	}
+	log.Printf("cache_hits_total=%d", c.hits.Add(1))
 	return true, nil
 }
 
@@ -82,10 +89,14 @@ func (c *Cache) Set(ctx context.Context, key string, v any, ttl time.Duration) e
 	if err != nil {
 		return err
 	}
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
 	return c.client.Set(ctx, key, data, ttl).Err()
 }
 
 func (c *Cache) Delete(ctx context.Context, keys ...string) error {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
 	return c.client.Del(ctx, keys...).Err()
 }
 
